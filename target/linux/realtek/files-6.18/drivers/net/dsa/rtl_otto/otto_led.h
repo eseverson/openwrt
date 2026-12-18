@@ -9,6 +9,10 @@ struct device_node;
 struct otto_dsa_priv;
 
 struct otto_led_cfg {
+	const char *compatible;
+	/* Families whose LED engine has no LED sets bring their own setup */
+	void (*init)(struct otto_dsa_priv *priv, const struct device_node *node);
+
 	u32 active_low;
 	u8 clk_shift;
 	u32 copr_sel;
@@ -23,6 +27,7 @@ struct otto_led_cfg {
 	void (*write_masks)(struct otto_dsa_priv *priv, u64 copper, u64 fiber);
 };
 
+extern const struct otto_led_cfg otto_led_838x_cfg;
 extern const struct otto_led_cfg otto_led_930x_cfg;
 extern const struct otto_led_cfg otto_led_931x_cfg;
 

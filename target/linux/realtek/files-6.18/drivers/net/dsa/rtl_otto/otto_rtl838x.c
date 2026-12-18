@@ -9,6 +9,7 @@
 #include "otto_lag.h"
 #include "otto_l2.h"
 #include "otto_l3.h"
+#include "otto_led.h"
 #include "otto_pie.h"
 #include "otto_qos.h"
 #include "otto_mirror.h"
@@ -168,6 +169,7 @@ const struct otto_dsa_cfg otto_dsa_838x_cfg = {
 	.mac_max_len_ctrl = RTL838X_MAC_MAX_LEN_CTRL,
 	.mac_max_len_ctrl_dup = RTL838X_MAC_MAX_LEN_CTRL_DUP,
 	.max_frame = RTL838X_MAX_FRAME,
+	.led = &otto_led_838x_cfg,
 	.mirror = &otto_mirror_838x_cfg,
 	.pie = &otto_pie_838x_cfg,
 	.qos = &otto_qos_838x_cfg,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
+#include <linux/bitfield.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 
@@ -8,6 +9,16 @@
 
 #define OTTO_LED_SETS		4
 #define OTTO_LEDS_PER_SET	4
+
+#define RTL838X_LED_GLB_CTRL			0xa000
+#define   RTL838X_LED_NUM_P27_24		GENMASK(5, 3)
+#define   RTL838X_LED_NUM_P23_0			GENMASK(2, 0)
+#define RTL838X_LED_MODE_CTRL			0xa004
+#define   RTL838X_LED_MODE_P27_24		GENMASK(29, 15)
+#define   RTL838X_LED_MODE_P23_0		GENMASK(14, 0)
+#define RTL838X_LED_P_EN_CTRL			0xa008
+#define RTL838X_LED_SW_P_EN_CTRL(led)		(0xa010 + 4 * (led))
+#define RTL838X_LEDS_PER_PORT			3
 
 #define RTL930X_LED_GLB_CTRL			0xcc00
 #define RTL930X_LED_PORT_COMBO_MASK_CTRL	0xcc44
@@ -53,7 +64,7 @@ struct device_node *otto_led_find_node(struct otto_dsa_priv *priv)
 	if (!priv->led)
 		return NULL;
 
-	return of_find_compatible_node(NULL, NULL, "realtek,rtl9300-leds");
+	return of_find_compatible_node(NULL, NULL, priv->led->compatible);
 }
 
 int otto_led_port_probe(struct otto_dsa_priv *priv, const struct device_node *node,
@@ -193,6 +204,11 @@ void otto_led_init(struct otto_dsa_priv *priv)
 		return;
 	}
 
+	if (cfg->init) {
+		cfg->init(priv, node);
+		return;
+	}
+
 	otto_led_clock_set(priv, node);
 	otto_led_sets_init(priv, node, counts);
 	otto_led_get_forced(priv, node, counts, forced);
@@ -245,7 +261,72 @@ void otto_led_init(struct otto_dsa_priv *priv)
 	}
 }
 
+/*
+ * The RTL838x LED engine has one configuration for ports 0-23 and one for
+ * ports 24-27: the number of LEDs per port and a 5-bit mode per LED.
+ * led_set0 holds the modes for ports 0-23, led_set1 those for ports 24-27
+ * (default: led_set0). Every port with a PHY or PCS is put in the serial
+ * LED chain and handed to the hardware, as some bootloaders leave all LEDs
+ * in software mode, switched off.
+ */
+static void otto_led_838x_init(struct otto_dsa_priv *priv, const struct device_node *node)
+{
+	static const struct {
+		const char *prop;
+		u32 num_field;
+		u32 mode_field;
+	} groups[] = {
+		{ "led_set0", RTL838X_LED_NUM_P23_0, RTL838X_LED_MODE_P23_0 },
+		{ "led_set1", RTL838X_LED_NUM_P27_24, RTL838X_LED_MODE_P27_24 },
+	};
+	u32 num = 0, modes = 0, num_mask = 0, mode_mask = 0, pm = 0;
+
+	for (unsigned int g = 0; g < ARRAY_SIZE(groups); g++) {
+		const char *prop = groups[g].prop;
+		u32 set[RTL838X_LEDS_PER_PORT];
+		u32 val = 0;
+		int count;
+
+		count = of_property_count_u32_elems(node, prop);
+		if (count == -EINVAL && g > 0) {
+			prop = groups[0].prop;
+			count = of_property_count_u32_elems(node, prop);
+		}
+		if (count <= 0 || count > RTL838X_LEDS_PER_PORT ||
+		    of_property_read_u32_array(node, prop, set, count)) {
+			dev_err(priv->dev, "%s: need 1 to %d LED modes\n", prop,
+				RTL838X_LEDS_PER_PORT);
+			return;
+		}
+
+		for (int led = 0; led < count; led++)
+			val |= (set[led] & 0x1f) << (5 * led);
+
+		/* The LED number field is a mask of populated LED indexes */
+		num |= field_prep(groups[g].num_field, BIT(count) - 1);
+		num_mask |= groups[g].num_field;
+		modes |= field_prep(groups[g].mode_field, val);
+		mode_mask |= groups[g].mode_field;
+	}
+
+	for (int i = 0; i < priv->r->cpu_port; i++)
+		if (priv->ports[i].phy || priv->ports[i].has_pcs)
+			pm |= BIT(i);
+
+	regmap_update_bits(priv->map, RTL838X_LED_GLB_CTRL, num_mask, num);
+	regmap_update_bits(priv->map, RTL838X_LED_MODE_CTRL, mode_mask, modes);
+	regmap_update_bits(priv->map, RTL838X_LED_P_EN_CTRL, pm, pm);
+	for (int led = 0; led < RTL838X_LEDS_PER_PORT; led++)
+		regmap_update_bits(priv->map, RTL838X_LED_SW_P_EN_CTRL(led), pm, 0);
+}
+
+const struct otto_led_cfg otto_led_838x_cfg = {
+	.compatible = "realtek,rtl8380-leds",
+	.init = otto_led_838x_init,
+};
+
 const struct otto_led_cfg otto_led_930x_cfg = {
+	.compatible = "realtek,rtl9300-leds",
 	.active_low = BIT(22),
 	.clk_shift = 16,
 	.copr_sel = RTL930X_LED_PORT_COPR_SET_SEL_CTRL,
@@ -261,6 +342,7 @@ const struct otto_led_cfg otto_led_930x_cfg = {
 };
 
 const struct otto_led_cfg otto_led_931x_cfg = {
+	.compatible = "realtek,rtl9300-leds",
 	.active_low = BIT(21),
 	.clk_shift = 15,
 	.copr_sel = RTL931X_LED_PORT_COPR_SET_SEL_CTRL,
